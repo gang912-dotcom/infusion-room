@@ -205,7 +205,8 @@ function normalizeQty(value) {
   const cleaned = String(value).replace(/[^\d.]/g, '')
   if (cleaned === '') return 1 // 칸을 비우면 기본값으로 돌린다
   const n = Number(cleaned)
-  if (!Number.isFinite(n) || n <= 0) return 1
+  if (!Number.isFinite(n) || n < 0) return 1
+  if (n === 0) return 0 // ▼로 닿는 바닥. 화면 상태일 뿐이라 저장은 zeroQtyLabel이 막는다
   return Math.min(QTY_MAX, Math.max(QTY_MIN, Math.round(n * QTY_DECIMALS) / QTY_DECIMALS))
 }
 function checkKey(code, dose) {
@@ -1811,18 +1812,24 @@ function PatientView({
 // 실제 처방을 체크하는 것과 똑같은 조작으로 고르게 하려는 것(3b 스펙 4.2).
 //
 // checks 형태: { [code]: dose } — 키가 있으면 체크됨. 단순 항목은 dose가 ''.
-// 수량 — 숫자를 직접 타이핑하거나 ▲▼로 1씩. 체크된 줄에만 뜬다.
+// ▲▼는 모든 항목이 0.5씩이다. 데노간·ORD만 0.5로 뒀더니 항목마다 걸음이 달라 헷갈렸다(원장 결정).
+const QTY_STEP = 0.5
+
+// 수량 0은 ▼로 닿을 수 있는 화면 상태일 뿐 처방이 아니다(서버도 0을 거부한다).
+// 저장 전에 그 항목 이름을 돌려줘 화면이 짚어 주게 한다. 없으면 null.
+function zeroQtyLabel(checks, items) {
+  const row = Object.values(checks).find((r) => r.qty === 0)
+  return row ? (items.find((it) => it.code === row.code)?.label ?? row.code) : null
+}
+
+// 수량 — 숫자를 직접 타이핑하거나 ▲▼로 0.5씩. 체크된 줄에만 뜬다.
 //
 // 타이핑 중에는 정규화하지 않는다. 매 글자마다 normalizeQty를 물리면 '0.5'를 넣을 수 없다:
-// 칸을 지우면 ''가 1로 되돌아가고, '0'을 넣는 순간 1이 되고, '0.'은 NaN이라 1이 된다.
+// 칸을 지우면 ''가 1로 되돌아가고, '0.'은 NaN이라 1이 된다.
 // 그래서 편집 중 원문(draft)을 그대로 들고 있다가 포커스를 뗄 때 한 번만 정리한다.
 // draft가 null이면 부모가 준 qty를 보여준다.
 // inputMode는 decimal이다 — numeric이면 아이패드 키패드에 소수점이 안 나온다.
-// ▲▼가 0.5씩 움직이는 항목 — 데노간·ORD는 반 단위 처방이 흔하다(실측: ORD 0.5, 데노간 1.5).
-// 나머지는 1씩 그대로 둔다. 전부 0.5로 바꾸면 2개·3개를 넣을 때 누르는 횟수가 두 배가 된다.
-const HALF_STEP_CODES = new Set(['denogan', 'ord_basic', 'ord_imsc'])
-
-function QtyStepper({ qty, onChange, label, stepSize = 1 }) {
+function QtyStepper({ qty, onChange, label }) {
   const [draft, setDraft] = useState(null)
 
   function commit() {
@@ -1831,13 +1838,12 @@ function QtyStepper({ qty, onChange, label, stepSize = 1 }) {
   }
 
   // ▲▼는 편집 중이던 값을 기준으로 움직인다(버튼을 누르면 blur가 먼저 나지만,
-  // 순서에 기대지 않고 draft를 직접 본다). 0 이하로 내려갈 걸음은 무시한다 —
-  // QTY_MIN으로 깎으면 0.5에서 ▼가 0.01이 되고, 다시 ▲를 누르면 0.51이 된다.
+  // 순서에 기대지 않고 draft를 직접 본다). 바닥은 0이다 — 0에서 ▼는 아무 일도 없고
+  // ▲는 0.5가 된다. QTY_MIN(0.01)으로 깎으면 ▲를 눌렀을 때 0.51이 된다.
   function step(delta) {
     const base = draft !== null ? normalizeQty(draft) : qty
     setDraft(null)
-    const next = base + delta
-    onChange(next < QTY_MIN ? base : next)
+    onChange(Math.max(0, base + delta))
   }
 
   return (
@@ -1854,9 +1860,9 @@ function QtyStepper({ qty, onChange, label, stepSize = 1 }) {
         aria-label={`${label} 수량`}
       />
       <span className="qty__steps">
-        {/* ▲▼는 ±1이다(대부분 정수), 데노간·ORD만 ±0.5. 그 밖의 값은 칸에 직접 타이핑한다. */}
-        <button type="button" className="qty__step" onClick={() => step(stepSize)} aria-label={`${label} 수량 ${stepSize} 늘리기`}>▲</button>
-        <button type="button" className="qty__step" onClick={() => step(-stepSize)} aria-label={`${label} 수량 ${stepSize} 줄이기`}>▼</button>
+        {/* ▲▼는 ±0.5다. 그 밖의 값(0.3 등)은 칸에 직접 타이핑한다. */}
+        <button type="button" className="qty__step" onClick={() => step(QTY_STEP)} aria-label={`${label} 수량 ${QTY_STEP} 늘리기`}>▲</button>
+        <button type="button" className="qty__step" onClick={() => step(-QTY_STEP)} aria-label={`${label} 수량 ${QTY_STEP} 줄이기`}>▼</button>
       </span>
     </span>
   )
@@ -1983,7 +1989,6 @@ function OrderChecklist({ items, checks, onToggle, onDose, onFreeText, onDoseTex
                             qty={checks[plainKey].qty}
                             onChange={(v) => onQty(plainKey, v)}
                             label={item.label}
-                            stepSize={HALF_STEP_CODES.has(item.code) ? 0.5 : 1}
                           />
                         </span>
                       )}
@@ -2297,6 +2302,8 @@ function OrderBundleManageSection({ offline }) {
 
   async function handleSave() {
     setError('')
+    const zero = zeroQtyLabel(checks, items)
+    if (zero) { setError(`${zero} 수량이 0입니다 — 수량을 올리거나 체크를 풀어 주세요`); return }
     const unitCodes = unitDoseCodeSet(items)
     const payload = {
       name: name.trim(),
@@ -6542,6 +6549,8 @@ function App() {
     if (prescriptionBed.endedRecord
         && !window.confirm('종료된 기록입니다.\n저장하면 수액간호기록지 공식본도 함께 바뀝니다.\n계속할까요?')) return
     setActionError('')
+    const zero = zeroQtyLabel(orderChecks, orderItems)
+    if (zero) { setActionError(`${zero} 수량이 0입니다 — 수량을 올리거나 체크를 풀어 주세요`); return }
     // 경로 박스도 order_items 행이라 함께 저장한다(기록지·CSV가 이 행을 읽는다).
     // 직접 적은 용량은 저장 직전에 단위를 붙인다(withDoseUnit) — 타이핑 중에 붙이면
     // 커서가 숫자 뒤로 못 간다. 화면 값은 그대로 두고 나가는 값만 손본다.
