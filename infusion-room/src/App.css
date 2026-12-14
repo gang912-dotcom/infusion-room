@@ -958,6 +958,15 @@
 .sex--M { color: var(--sex-male); }
 .sex--F { color: var(--sex-female); }
 
+/* 이름 줄 안의 '/차트번호' — 이름과 한 줄이되 이름이 먼저 읽히게 한 단계 낮춘다. */
+.bed-card__patient-chart {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 이름 아랫줄. 차트번호 자리였다가 진료실이 됐다(차트번호는 이름 줄로 올라갔다). */
 .bed-card__chart {
   margin: 0;
   font-size: 13px;

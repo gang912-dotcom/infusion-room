@@ -1818,7 +1818,11 @@ function PatientView({
 // 그래서 편집 중 원문(draft)을 그대로 들고 있다가 포커스를 뗄 때 한 번만 정리한다.
 // draft가 null이면 부모가 준 qty를 보여준다.
 // inputMode는 decimal이다 — numeric이면 아이패드 키패드에 소수점이 안 나온다.
-function QtyStepper({ qty, onChange, label }) {
+// ▲▼가 0.5씩 움직이는 항목 — 데노간·ORD는 반 단위 처방이 흔하다(실측: ORD 0.5, 데노간 1.5).
+// 나머지는 1씩 그대로 둔다. 전부 0.5로 바꾸면 2개·3개를 넣을 때 누르는 횟수가 두 배가 된다.
+const HALF_STEP_CODES = new Set(['denogan', 'ord_basic', 'ord_imsc'])
+
+function QtyStepper({ qty, onChange, label, stepSize = 1 }) {
   const [draft, setDraft] = useState(null)
 
   function commit() {
@@ -1827,12 +1831,13 @@ function QtyStepper({ qty, onChange, label }) {
   }
 
   // ▲▼는 편집 중이던 값을 기준으로 움직인다(버튼을 누르면 blur가 먼저 나지만,
-  // 순서에 기대지 않고 draft를 직접 본다). QTY_MIN 아래로는 안 내려간다 —
-  // 음수를 넘기면 정규화가 부호를 떼어 0.01이 0.99로 '늘어난다'.
+  // 순서에 기대지 않고 draft를 직접 본다). 0 이하로 내려갈 걸음은 무시한다 —
+  // QTY_MIN으로 깎으면 0.5에서 ▼가 0.01이 되고, 다시 ▲를 누르면 0.51이 된다.
   function step(delta) {
     const base = draft !== null ? normalizeQty(draft) : qty
     setDraft(null)
-    onChange(Math.max(QTY_MIN, base + delta))
+    const next = base + delta
+    onChange(next < QTY_MIN ? base : next)
   }
 
   return (
@@ -1849,9 +1854,9 @@ function QtyStepper({ qty, onChange, label }) {
         aria-label={`${label} 수량`}
       />
       <span className="qty__steps">
-        {/* ▲▼는 ±1이다(대부분 정수). 0.01 단위는 칸에 직접 타이핑한다. */}
-        <button type="button" className="qty__step" onClick={() => step(1)} aria-label={`${label} 수량 1 늘리기`}>▲</button>
-        <button type="button" className="qty__step" onClick={() => step(-1)} aria-label={`${label} 수량 1 줄이기`}>▼</button>
+        {/* ▲▼는 ±1이다(대부분 정수), 데노간·ORD만 ±0.5. 그 밖의 값은 칸에 직접 타이핑한다. */}
+        <button type="button" className="qty__step" onClick={() => step(stepSize)} aria-label={`${label} 수량 ${stepSize} 늘리기`}>▲</button>
+        <button type="button" className="qty__step" onClick={() => step(-stepSize)} aria-label={`${label} 수량 ${stepSize} 줄이기`}>▼</button>
       </span>
     </span>
   )
@@ -1978,6 +1983,7 @@ function OrderChecklist({ items, checks, onToggle, onDose, onFreeText, onDoseTex
                             qty={checks[plainKey].qty}
                             onChange={(v) => onQty(plainKey, v)}
                             label={item.label}
+                            stepSize={HALF_STEP_CODES.has(item.code) ? 0.5 : 1}
                           />
                         </span>
                       )}
@@ -5660,6 +5666,80 @@ function App() {
     </label>
   )
 
+  // 당일 메모 칸 — 배정됨(투여 시작 전)과 진행 중 상세가 같은 것을 쓴다. 검사 결과(A+·RSV+)나
+  // '수납 완료' 같은 말은 믹스 전에 이미 나오므로 배정 직후부터 적을 수 있어야 한다.
+  // 이 방문에만 유효하다(sessions.day_memo) — 다음 방문에는 안 뜬다.
+  const dayMemoBlock = currentBed && (
+    <section className="rec-block">
+      <div className="rec-block__head">
+        <h3 className="rec-block__title">당일 메모</h3>
+        {!dayMemoEditing && !viewerMode && (
+          <button
+            type="button"
+            className="dm-note-btn"
+            onClick={startDayMemoEdit}
+            disabled={offline}
+          >
+            {currentBed.dayMemo ? '수정' : '추가'}
+          </button>
+        )}
+      </div>
+      {dayMemoEditing ? (
+        <div className="special-note__edit">
+          {/* 자주 쓰는 문구는 눌러서 넣고 뺀다. 칸을 덮지 않고 쉼표 한 토막으로만
+              오가므로 손으로 적은 말과 섞여도 서로를 안 지운다(dayMemo.js).
+              저장은 아래 버튼이다 — 여기서 바로 쓰면 취소할 방법이 없어진다. */}
+          <div className="memo-presets">
+            {DAY_MEMO_PRESETS.map((preset) => {
+              const on = hasMemoToken(dayMemoDraft, preset)
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`memo-preset${on ? ' memo-preset--on' : ''}`}
+                  aria-pressed={on}
+                  onClick={() => setDayMemoDraft((prev) => toggleMemoToken(prev, preset))}
+                >
+                  {preset}
+                </button>
+              )
+            })}
+          </div>
+          <textarea
+            className="field__input special-note__input"
+            value={dayMemoDraft}
+            onChange={(e) => setDayMemoDraft(e.target.value)}
+            rows={2}
+            aria-label="당일 메모"
+            autoFocus
+          />
+          <p className="rec-empty">당일 메모는 다음 내원 시 노출되지 않습니다</p>
+          <div className="rec-item__actions">
+            <button
+              type="button"
+              className="rec-btn"
+              onClick={() => setDayMemoEditing(false)}
+            >
+              취소
+            </button>
+            <button
+              type="button"
+              className="rec-btn rec-btn--primary"
+              onClick={handleSaveDayMemo}
+              disabled={offline}
+            >
+              저장
+            </button>
+          </div>
+        </div>
+      ) : currentBed.dayMemo ? (
+        <p className="special-note__text">{currentBed.dayMemo}</p>
+      ) : (
+        <p className="rec-empty">적어둔 당일 메모가 없습니다</p>
+      )}
+    </section>
+  )
+
   // 내원당시증상 입력은 3a단계에서 '처방 작성' 모달로 옮겼다(투여 시작과 분리).
 
 
@@ -6719,15 +6799,26 @@ function App() {
             <span className="bed-card__chip bed-card__chip--reserved">배정됨 · 미도착</span>
           </div>
           <p className="bed-card__patient">
-            <Marquee contentKey={bed.patientName}>{bed.patientName}</Marquee>
+            <Marquee contentKey={`${bed.patientName}/${bed.chartNumber}`}>
+              {bed.patientName}<span className="bed-card__patient-chart">/{bed.chartNumber}</span>
+            </Marquee>
             <PrescriptionCheck done={bed.hasPrescription} />
           </p>
-          <p className="bed-card__chart"><Marquee contentKey={bed.chartNumber}>{bed.chartNumber}</Marquee></p>
+          {/* 차트번호가 이름 줄로 올라가고 이 줄은 진료실이 됐다. 값이 없어도 줄은 둔다 —
+              빼면 카드마다 높이가 달라진다(진료실 필수화 이전 배정분만 비어 있다). */}
+          <p className="bed-card__chart">{bed.examRoom ? `${bed.examRoom}진료실` : ' '}</p>
           {/* 특이사항은 배정 단계부터 보여야 한다(투여 전에 알아야 하는 정보라). */}
           {bed.specialNote && (
             <p className="bed-card__caution bed-card__caution--danger">
               <Icon name="alert" />
               <Marquee contentKey={bed.specialNote}>{bed.specialNote}</Marquee>
+            </p>
+          )}
+          {/* 당일 메모도 배정 직후부터 적는다(A+·수납 완료 등) — 적었으면 카드에 바로 보여야 한다. */}
+          {bed.dayMemo && (
+            <p className="bed-card__caution bed-card__caution--caution">
+              <Icon name="bell" />
+              <Marquee contentKey={bed.dayMemo}>{bed.dayMemo}</Marquee>
             </p>
           )}
           <div className="bed-card__spacer" />
@@ -6803,10 +6894,12 @@ function App() {
             바뀔 때마다 top 값을 다시 맞춰야 했다 — 여기 기준으로 top:0이면 저절로 맞는다. */}
         <div className="bed-card__idrow">
           <p className="bed-card__patient">
-            <Marquee contentKey={bed.patientName}>{bed.patientName}</Marquee>
+            <Marquee contentKey={`${bed.patientName}/${bed.chartNumber}`}>
+              {bed.patientName}<span className="bed-card__patient-chart">/{bed.chartNumber}</span>
+            </Marquee>
             <PrescriptionCheck done={bed.hasPrescription} />
           </p>
-          <p className="bed-card__chart"><Marquee contentKey={bed.chartNumber}>{bed.chartNumber}</Marquee></p>
+          <p className="bed-card__chart">{bed.examRoom ? `${bed.examRoom}진료실` : ' '}</p>
           {/* 진행 중이면 항상 둔다. 값이 없을 때도 버튼이 있어야 카드에서 바로 첫 기록을
               할 수 있다(예전엔 잰 값이 있을 때만 떠서, 첫 기록은 상세를 열어야 했다).
               대신 빈 상태는 온도계 아이콘 하나로만 둔다 — 값일 때처럼 76px을 늘 비워두면
@@ -7484,6 +7577,8 @@ function App() {
                   </div>
                 )}
 
+                {dayMemoBlock}
+
                 {/* 열람 계정은 투여를 시작할 수 없다 — 담당자 지정·소요시간·시작 버튼을 통째로 뺀다.
                     (아직 값이 없는 입력칸이라 남겨둬도 보여줄 정보가 없다.) */}
                 {!viewerMode && (
@@ -7796,75 +7891,7 @@ function App() {
                       )}
                     </section>
 
-                    {/* (A-2) 당일 메모 — 차트번호에 붙어 다음 방문에도 그대로 따라온다 */}
-                    <section className="rec-block">
-                      <div className="rec-block__head">
-                        <h3 className="rec-block__title">당일 메모</h3>
-                        {!dayMemoEditing && !viewerMode && (
-                          <button
-                            type="button"
-                            className="dm-note-btn"
-                            onClick={startDayMemoEdit}
-                            disabled={offline}
-                          >
-                            {currentBed.dayMemo ? '수정' : '추가'}
-                          </button>
-                        )}
-                      </div>
-                      {dayMemoEditing ? (
-                        <div className="special-note__edit">
-                          {/* 자주 쓰는 문구는 눌러서 넣고 뺀다. 칸을 덮지 않고 쉼표 한 토막으로만
-                              오가므로 손으로 적은 말과 섞여도 서로를 안 지운다(dayMemo.js).
-                              저장은 아래 버튼이다 — 여기서 바로 쓰면 취소할 방법이 없어진다. */}
-                          <div className="memo-presets">
-                            {DAY_MEMO_PRESETS.map((preset) => {
-                              const on = hasMemoToken(dayMemoDraft, preset)
-                              return (
-                                <button
-                                  key={preset}
-                                  type="button"
-                                  className={`memo-preset${on ? ' memo-preset--on' : ''}`}
-                                  aria-pressed={on}
-                                  onClick={() => setDayMemoDraft((prev) => toggleMemoToken(prev, preset))}
-                                >
-                                  {preset}
-                                </button>
-                              )
-                            })}
-                          </div>
-                          <textarea
-                            className="field__input special-note__input"
-                            value={dayMemoDraft}
-                            onChange={(e) => setDayMemoDraft(e.target.value)}
-                            rows={2}
-                            aria-label="당일 메모"
-                            autoFocus
-                          />
-                          <p className="rec-empty">당일 메모는 다음 내원 시 노출되지 않습니다</p>
-                          <div className="rec-item__actions">
-                            <button
-                              type="button"
-                              className="rec-btn"
-                              onClick={() => setDayMemoEditing(false)}
-                            >
-                              취소
-                            </button>
-                            <button
-                              type="button"
-                              className="rec-btn rec-btn--primary"
-                              onClick={handleSaveDayMemo}
-                              disabled={offline}
-                            >
-                              저장
-                            </button>
-                          </div>
-                        </div>
-                      ) : currentBed.dayMemo ? (
-                        <p className="special-note__text">{currentBed.dayMemo}</p>
-                      ) : (
-                        <p className="rec-empty">적어둔 당일 메모가 없습니다</p>
-                      )}
-                    </section>
+                    {dayMemoBlock}
 
                     {/* (B) 금일 특이사항 · 라운딩 — 이번 세션 것만, 시각순 타임라인 */}
                     <section className="rec-block">
